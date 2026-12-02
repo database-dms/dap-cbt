@@ -5323,5 +5323,255 @@
     }
 
   </script>
+  <!-- =====================================================================
+     PLUGIN TAMBAHAN: KONTROL PENGAWAS SAAT PELANGGARAN (TANPA UBAH KODE LAMA)
+     ===================================================================== -->
+<style>
+  #proctorLockOverlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(6px);
+    z-index: 99990;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  #proctorLockOverlay.hidden { display: none !important; }
+  .proctor-lock-card {
+    background: #ffffff;
+    max-width: 460px;
+    width: 100%;
+    border-radius: 16px;
+    padding: 32px 26px;
+    text-align: center;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+    border-top: 6px solid #dc2626;
+  }
+  .proctor-lock-icon {
+    width: 68px;
+    height: 68px;
+    margin: 0 auto 16px;
+    border-radius: 50%;
+    background: #fee2e2;
+    color: #dc2626;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 30px;
+  }
+  .proctor-action-group {
+    display: inline-flex;
+    gap: 6px;
+    margin-left: 6px;
+    flex-wrap: wrap;
+  }
+</style>
+
+<!-- Overlay Kunci Pelanggaran di Layar Peserta -->
+<div id="proctorLockOverlay" class="hidden">
+  <div class="proctor-lock-card">
+    <div class="proctor-lock-icon">
+      <i class="fa-solid fa-shield-exclamation"></i>
+    </div>
+    <h2 style="font-size:19px; font-weight:800; color:#0f172a; margin-bottom:8px;">
+      Pelanggaran Terdeteksi!
+    </h2>
+    <p style="font-size:13.5px; color:#475569; margin-bottom:16px; line-height:1.6;">
+      Anda terdeteksi meninggalkan halaman ujian. Sesi Anda dikunci sementara menunggu keputusan Pengawas Ujian.
+    </p>
+    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; font-size:12.5px; color:#334155;">
+      <i class="fa-solid fa-spinner fa-spin" style="color:#1d4ed8; margin-right:6px;"></i>
+      Menunggu instruksi pengawas (<b>Lanjutkan Ujian</b> atau <b>Kirim Ujian</b>)...
+      <div style="margin-top:6px; font-size:11.5px; color:#64748b;">
+        *Jangan tutup browser. Jawaban Anda sebelumnya tetap aman tersimpan.
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  let proctorChannel = null;
+  let lastCheatCount = 0;
+
+  /* 1. INISIALISASI SUPABASE REALTIME CHANNEL */
+  function initProctorRealtime() {
+    try {
+      const sb = getSupabaseClient();
+      if (!sb || proctorChannel) return;
+
+      proctorChannel = sb.channel('cbt-proctor-control', {
+        config: { broadcast: { self: false } }
+      });
+
+      proctorChannel
+        .on('broadcast', { event: 'PROCTOR_COMMAND' }, ({ payload }) => {
+          handleIncomingProctorCommand(payload);
+        })
+        .subscribe();
+    } catch (err) {
+      console.warn('Proctor Realtime belum siap:', err.message);
+    }
+  }
+
+  /* 2. SISI PESERTA: TERIMA PERINTAH DARI PENGAWAS */
+  function handleIncomingProctorCommand(payload) {
+    if (!payload || !STATE || !STATE.session || STATE.session.Role === 'GURU') return;
+
+    const examView = document.getElementById('examRunnerView');
+    if (!examView || examView.classList.contains('hidden')) return;
+
+    // Cocokkan berdasarkan NIS, Username, atau Nama Siswa
+    const myIdentifiers = [
+      String(STATE.session.NIS || '').trim().toLowerCase(),
+      String(STATE.session.Username || '').trim().toLowerCase(),
+      String(STATE.session.FullName || '').trim().toLowerCase(),
+      String(STATE.examRunner.participantId || '').trim().toLowerCase()
+    ].filter(Boolean);
+
+    const target = String(payload.targetIdentifier || '').trim().toLowerCase();
+    const isMatch = myIdentifiers.some(id => id && (target.includes(id) || id.includes(target)));
+
+    if (!isMatch) return;
+
+    const lockOverlay = document.getElementById('proctorLockOverlay');
+
+    if (payload.action === 'RESUME') {
+      // Buka kunci, peserta langsung lanjut di nomor soal terakhir tanpa mengulang
+      if (lockOverlay) lockOverlay.classList.add('hidden');
+      showToast('Pengawas mengizinkan Anda melanjutkan ujian. Silakan lanjutkan mengerjakan.', 'success');
+    } else if (payload.action === 'FORCE_SUBMIT') {
+      // Buka overlay lalu langsung kirim ujian otomatis
+      if (lockOverlay) lockOverlay.classList.add('hidden');
+      showToast('Pengawas mengakhiri ujian Anda. Mengirim jawaban sekarang...', 'warning');
+
+      setTimeout(() => {
+        // Panggil fungsi submit langsung jika tersedia, atau bypass konfirmasi tombol selesai
+        if (typeof executeFinishExam === 'function') {
+          executeFinishExam(true);
+        } else if (typeof submitExamAnswers === 'function') {
+          submitExamAnswers(true);
+        } else {
+          // Fallback: klik tombol selesai dengan bypass dialog confirm()
+          const origConfirm = window.confirm;
+          window.confirm = () => true;
+          const btnFinish = document.getElementById('btnRunnerFinishExam');
+          if (btnFinish) btnFinish.click();
+          setTimeout(() => { window.confirm = origConfirm; }, 500);
+        }
+      }, 600);
+    }
+  }
+
+  /* 3. SISI PESERTA: PANTAU PELANGGARAN & KUNCI LAYAR SEMENTARA */
+  function observeStudentViolation() {
+    const badgeCountEl = document.getElementById('cheatBadgeCount');
+    if (!badgeCountEl) return;
+
+    const observer = new MutationObserver(() => {
+      const examView = document.getElementById('examRunnerView');
+      if (!examView || examView.classList.contains('hidden')) {
+        lastCheatCount = 0;
+        return;
+      }
+
+      const currentCount = parseInt(badgeCountEl.textContent, 10) || 0;
+      if (currentCount > lastCheatCount) {
+        lastCheatCount = currentCount;
+        const lockOverlay = document.getElementById('proctorLockOverlay');
+        if (lockOverlay) lockOverlay.classList.remove('hidden');
+      }
+    });
+
+    observer.observe(badgeCountEl, { childList: true, characterData: true, subtree: true });
+  }
+
+  /* 4. SISI PENGAWAS: SISIPKAN TOMBOL AKSI DI TABEL MONITORING */
+  window.sendProctorAction = async function (action, targetIdentifier, studentLabel) {
+    const actionLabel = action === 'FORCE_SUBMIT'
+      ? `KIRIM LANGSUNG ujian milik "${studentLabel}"`
+      : `IZINKAN LANJUT ujian milik "${studentLabel}" tanpa mengulang`;
+
+    if (!confirm(`Apakah Anda yakin ingin ${actionLabel}?`)) return;
+
+    if (!proctorChannel) initProctorRealtime();
+    if (!proctorChannel) {
+      showToast('Koneksi Realtime Supabase belum aktif.', 'error');
+      return;
+    }
+
+    await proctorChannel.send({
+      type: 'broadcast',
+      event: 'PROCTOR_COMMAND',
+      payload: {
+        action: action, // 'RESUME' atau 'FORCE_SUBMIT'
+        targetIdentifier: targetIdentifier,
+        timestamp: Date.now()
+      }
+    });
+
+    showToast(
+      action === 'FORCE_SUBMIT'
+        ? `Perintah kirim ujian langsung telah dikirim ke ${studentLabel}.`
+        : `Izin melanjutkan ujian telah dikirim ke ${studentLabel}.`,
+      'success'
+    );
+  };
+
+  function observeMonitoringTable() {
+    const tbody = document.getElementById('monitoringTableBody');
+    if (!tbody) return;
+
+    const observer = new MutationObserver(() => {
+      const rows = tbody.querySelectorAll('tr');
+      rows.forEach((tr) => {
+        // Hindari duplikasi tombol atau baris pesan kosong
+        if (tr.dataset.proctorInjected === '1' || tr.cells.length < 7) return;
+        tr.dataset.proctorInjected = '1';
+
+        const studentCellText = (tr.cells[0].innerText || '').trim();
+        const statusCellText = (tr.cells[3].innerText || '').trim().toUpperCase();
+        const actionCell = tr.cells[tr.cells.length - 1];
+
+        // Hanya tampilkan jika ujian peserta belum selesai
+        if (statusCellText.includes('SELESAI') || statusCellText.includes('SUBMITTED')) return;
+
+        // Ambil baris pertama (biasanya NIS atau Nama) sebagai identifier
+        const safeLabel = studentCellText.replace(/\s+/g, ' ').replace(/'/g, "\\'");
+        const identifier = studentCellText.split('\n')[0].trim().replace(/'/g, "\\'");
+
+        const btnGroup = document.createElement('span');
+        btnGroup.className = 'proctor-action-group';
+        btnGroup.innerHTML = `
+          <button type="button" class="btn btn-success btn-sm"
+            title="Izinkan peserta lanjut mengerjakan tanpa mengulang"
+            onclick="sendProctorAction('RESUME', '${identifier}', '${safeLabel}')">
+            <i class="fa-solid fa-play"></i> Lanjut
+          </button>
+          <button type="button" class="btn btn-danger btn-sm"
+            title="Kirim langsung / paksa selesai ujian peserta"
+            onclick="sendProctorAction('FORCE_SUBMIT', '${identifier}', '${safeLabel}')">
+            <i class="fa-solid fa-paper-plane"></i> Kirim
+          </button>
+        `;
+        actionCell.appendChild(btnGroup);
+      });
+    });
+
+    observer.observe(tbody, { childList: true });
+  }
+
+  /* 5. JALANKAN OTOMATIS SAAT HALAMAN SIAP */
+  window.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+      initProctorRealtime();
+      observeStudentViolation();
+      observeMonitoringTable();
+    }, 800);
+  });
+})();
+</script>
 </body>
 </html>
