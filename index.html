@@ -5323,5 +5323,390 @@
     }
 
   </script>
+  <!-- =====================================================================
+     ADD-ON BERITA ACARA UJIAN (PLUG & PLAY TANPA MENGUBAH KODE LAMA)
+     ===================================================================== -->
+<script>
+(function () {
+  let _baState = {
+    exam: null,
+    settings: null,
+    autoStats: null,
+    report: null,
+    absentList: []
+  };
+
+  function formatIndoDateParts(dateStr) {
+    const hariArr = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+    const bulanArr = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+      return { hari: '-', tanggal: '-', bulan: '-', tahun: '-', lengkap: dateStr || '-' };
+    }
+    const [y, m, d] = dateStr.substring(0, 10).split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return {
+      hari: hariArr[dt.getDay()],
+      tanggal: String(d),
+      bulan: bulanArr[m - 1],
+      tahun: String(y),
+      lengkap: `${d} ${bulanArr[m - 1]} ${y}`
+    };
+  }
+
+  function initBeritaAcaraUI() {
+    const tabPrint = document.getElementById('tabPrintAdmin');
+    if (!tabPrint || document.getElementById('cardBeritaAcaraTrigger')) return;
+
+    const formGrid = tabPrint.querySelector('.form-grid.no-print');
+    const previewWrapper = document.getElementById('printPreviewWrapper');
+    if (!formGrid || !previewWrapper) return;
+
+    // 1. Tambah Kartu ke-3 di samping Kartu Peserta & Daftar Hadir
+    const baCard = document.createElement('div');
+    baCard.id = 'cardBeritaAcaraTrigger';
+    baCard.className = 'card';
+    baCard.innerHTML = `
+      <div class="card-title" style="margin-bottom:14px;">
+        <i class="fa-solid fa-file-signature" style="color:var(--warning);"></i> Cetak Berita Acara Ujian
+      </div>
+      <div class="form-group">
+        <label>Pilih Jadwal Ujian</label>
+        <select id="printBaExamSelect" class="form-control">
+          <option value="">-- Pilih Jadwal Ujian --</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Pilih Kelas (Opsional)</label>
+        <select id="printBaClassSelect" class="form-control">
+          <option value="">-- Semua Kelas Peserta --</option>
+        </select>
+      </div>
+      <button class="btn btn-warning btn-block" onclick="generateBeritaAcaraPreview()">
+        <i class="fa-solid fa-eye"></i> Tampilkan &amp; Isi Berita Acara
+      </button>
+    `;
+    formGrid.appendChild(baCard);
+
+    // 2. Tambah Box Form Editor Berita Acara (Otomatis sembunyi saat dicetak)
+    const editorBox = document.createElement('div');
+    editorBox.id = 'beritaAcaraEditorBox';
+    editorBox.className = 'card no-print hidden';
+    editorBox.style.borderLeft = '4px solid var(--warning)';
+    tabPrint.insertBefore(editorBox, previewWrapper);
+
+    // 3. Sinkronisasi otomatis opsi dropdown ujian & kelas dari dropdown Daftar Hadir
+    const syncOptions = () => {
+      const srcEx = document.getElementById('printAttExamSelect');
+      const dstEx = document.getElementById('printBaExamSelect');
+      if (srcEx && dstEx) {
+        const cur = dstEx.value;
+        dstEx.innerHTML = srcEx.innerHTML;
+        if (cur) dstEx.value = cur;
+      }
+      const srcCls = document.getElementById('printAttClassSelect');
+      const dstCls = document.getElementById('printBaClassSelect');
+      if (srcCls && dstCls) {
+        const cur = dstCls.value;
+        dstCls.innerHTML = srcCls.innerHTML.replace('-- Semua Kelas --', '-- Semua Kelas Peserta --');
+        if (cur) dstCls.value = cur;
+      }
+    };
+
+    syncOptions();
+    const srcExEl = document.getElementById('printAttExamSelect');
+    if (srcExEl) {
+      new MutationObserver(syncOptions).observe(srcExEl, { childList: true });
+    }
+
+    // Sembunyikan form Berita Acara jika user beralih ke preview Kartu Peserta / Daftar Hadir
+    formGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (btn && !baCard.contains(btn)) {
+        editorBox.classList.add('hidden');
+      }
+    });
+  }
+
+  window.generateBeritaAcaraPreview = async function () {
+    const examId = document.getElementById('printBaExamSelect').value;
+    const classId = document.getElementById('printBaClassSelect').value;
+    if (!examId) {
+      showToast('Pilih jadwal ujian terlebih dahulu.', 'warning');
+      return;
+    }
+
+    showLoading('Memuat data kehadiran & Berita Acara...');
+    try {
+      const sb = getSupabaseClient();
+      const { data, error } = await sb.rpc('cbt_berita_acara_api', {
+        p_action: 'getBeritaAcaraData',
+        p_args: [STATE.token, examId]
+      });
+      hideLoading();
+
+      if (error) throw new Error(error.message);
+      if (!data || !data.success) {
+        showToast((data && data.message) || 'Gagal memuat data Berita Acara.', 'error');
+        return;
+      }
+
+      _baState.exam = data.exam;
+      _baState.settings = data.settings || STATE.settings || {};
+      _baState.autoStats = data.autoStats || {};
+      _baState.report = data.report || null;
+
+      // Hitung jumlah peserta (mendukung filter per kelas maupun semua kelas)
+      let expCount = _baState.autoStats.expectedCount || 0;
+      let absList = _baState.autoStats.absentStudents || [];
+      let preCount = _baState.autoStats.presentCount || 0;
+
+      if (classId && Array.isArray(STATE.master.students)) {
+        const classStudents = STATE.master.students.filter(s => String(s.ClassID) === String(classId));
+        expCount = classStudents.length;
+        absList = absList.filter(a => String(a.ClassID) === String(classId));
+        preCount = Math.max(0, expCount - absList.length);
+      }
+
+      _baState.absentList = absList;
+
+      const rep = _baState.report || {};
+      const defaultProctor = rep.ProctorName || (STATE.session && STATE.session.FullName) || '';
+      const defaultIncident = rep.IncidentNotes || (
+        (_baState.autoStats.cheatCount || 0) > 0
+          ? `Pelaksanaan ujian berjalan tertib. Tercatat ${_baState.autoStats.cheatCount} kali peringatan perpindahan tab browser pada sistem monitoring.`
+          : 'Pelaksanaan ujian berjalan dengan tertib, aman, dan lancar.'
+      );
+      const absentTextDefault = absList.length > 0
+        ? absList.map((s, i) => `${i + 1}. ${s.FullName} (NIS: ${s.NIS} - ${s.ClassName})`).join('\n')
+        : 'Tidak ada (Semua peserta hadir)';
+
+      const editorBox = document.getElementById('beritaAcaraEditorBox');
+      editorBox.innerHTML = `
+        <div class="card-header">
+          <div class="card-title"><i class="fa-solid fa-pen-to-square" style="color:var(--warning);"></i> Lengkapi Data Berita Acara Pelaksanaan Ujian</div>
+          <button class="btn btn-success btn-sm" onclick="saveBeritaAcaraToServer()">
+            <i class="fa-solid fa-floppy-disk"></i> Simpan Berita Acara
+          </button>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Ruang / Lab Ujian</label>
+            <input type="text" id="baInputRoom" class="form-control" value="${escapeHtml(rep.RoomName || 'Ruang CBT 1')}" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>Nama Pengawas Ruang</label>
+            <input type="text" id="baInputProctor" class="form-control" value="${escapeHtml(defaultProctor)}" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>NIP Pengawas Ruang</label>
+            <input type="text" id="baInputProctorNip" class="form-control" value="${escapeHtml(rep.ProctorNIP || '')}" placeholder="Opsional" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>Nama Proktor / Teknisi</label>
+            <input type="text" id="baInputTech" class="form-control" value="${escapeHtml(rep.TechnicianName || '')}" placeholder="Opsional" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>NIP Proktor / Teknisi</label>
+            <input type="text" id="baInputTechNip" class="form-control" value="${escapeHtml(rep.TechnicianNIP || '')}" placeholder="Opsional" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>Jumlah Peserta Seharusnya</label>
+            <input type="number" id="baInputExpected" class="form-control" value="${rep.ExpectedCount ?? expCount}" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>Jumlah Peserta Hadir</label>
+            <input type="number" id="baInputPresent" class="form-control" value="${rep.PresentCount ?? preCount}" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+          <div class="form-group">
+            <label>Jumlah Peserta Tidak Hadir</label>
+            <input type="number" id="baInputAbsent" class="form-control" value="${rep.AbsentCount ?? absList.length}" oninput="updateBeritaAcaraPreviewLive()">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Daftar Peserta Tidak Hadir (Otomatis dari Sistem)</label>
+            <textarea id="baInputAbsentText" class="form-control" rows="3" oninput="updateBeritaAcaraPreviewLive()">${escapeHtml(absentTextDefault)}</textarea>
+          </div>
+          <div class="form-group">
+            <label>Catatan Kejadian Selama Ujian Berlangsung</label>
+            <textarea id="baInputIncident" class="form-control" rows="3" oninput="updateBeritaAcaraPreviewLive()">${escapeHtml(defaultIncident)}</textarea>
+          </div>
+        </div>
+      `;
+      editorBox.classList.remove('hidden');
+
+      updateBeritaAcaraPreviewLive();
+      document.getElementById('printPreviewWrapper').classList.remove('hidden');
+      editorBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) {
+      hideLoading();
+      showToast(err.message || 'Terjadi kesalahan saat memuat Berita Acara.', 'error');
+    }
+  };
+
+  window.updateBeritaAcaraPreviewLive = function () {
+    const ex = _baState.exam;
+    if (!ex) return;
+
+    const s = _baState.settings || {};
+    const tz = s.TIMEZONE || 'WIB';
+    const dParts = formatIndoDateParts(ex.ExamDate);
+
+    const room = document.getElementById('baInputRoom').value.trim() || '-';
+    const proctor = document.getElementById('baInputProctor').value.trim() || '________________________';
+    const proctorNip = document.getElementById('baInputProctorNip').value.trim() || '-';
+    const tech = document.getElementById('baInputTech').value.trim() || '________________________';
+    const techNip = document.getElementById('baInputTechNip').value.trim() || '-';
+    const expCnt = document.getElementById('baInputExpected').value || '0';
+    const preCnt = document.getElementById('baInputPresent').value || '0';
+    const absCnt = document.getElementById('baInputAbsent').value || '0';
+    const absentText = document.getElementById('baInputAbsentText').value.trim() || '-';
+    const incidentText = document.getElementById('baInputIncident').value.trim() || '-';
+
+    document.getElementById('printArea').innerHTML = `
+      <div style="font-family:'Times New Roman', serif; color:#000; padding:10px 18px; line-height:1.55;">
+        <!-- KOP SURAT -->
+        <div style="display:flex; align-items:center; justify-content:center; gap:14px; border-bottom:3px double #000; padding-bottom:10px; margin-bottom:16px;">
+          <img src="${escapeHtml(s.SCHOOL_LOGO || '')}" style="width:60px; height:60px; object-fit:contain;">
+          <div style="text-align:center;">
+            <div style="font-size:16px; font-weight:bold; text-transform:uppercase;">${escapeHtml(s.SCHOOL_NAME || '')}</div>
+            <div style="font-size:12px;">${escapeHtml(s.SCHOOL_ADDRESS || '')}</div>
+            <div style="font-size:12px; font-weight:bold;">Tahun Pelajaran ${escapeHtml(s.ACADEMIC_YEAR || '')} • Semester ${escapeHtml(s.SEMESTER || '')}</div>
+          </div>
+        </div>
+
+        <!-- JUDUL DOKUMEN -->
+        <div style="text-align:center; margin-bottom:18px;">
+          <div style="font-size:15px; font-weight:bold; text-decoration:underline;">BERITA ACARA PELAKSANAAN UJIAN BERBASIS KOMPUTER (CBT)</div>
+          <div style="font-size:13px; font-weight:bold; margin-top:2px;">${escapeHtml(ex.ExamTitle)}</div>
+        </div>
+
+        <!-- NARASI PEMBUKA -->
+        <p style="text-align:justify; font-size:13px; margin-bottom:12px;">
+          Pada hari ini <strong>${escapeHtml(dParts.hari)}</strong> tanggal <strong>${escapeHtml(dParts.tanggal)}</strong> bulan <strong>${escapeHtml(dParts.bulan)}</strong> tahun <strong>${escapeHtml(dParts.tahun)}</strong>, telah diselenggarakan Ujian Berbasis Komputer (CBT) mulai pukul <strong>${escapeHtml(ex.StartTime)}</strong> sampai dengan pukul <strong>${escapeHtml(ex.EndTime)} ${escapeHtml(tz)}</strong> bertempat di <strong>${escapeHtml(room)}</strong> dengan rincian sebagai berikut:
+        </p>
+
+        <!-- TABEL RINCIAN PELAKSANAAN -->
+        <table style="width:100%; border-collapse:collapse; font-size:13px; margin-bottom:14px;">
+          <tr>
+            <td style="width:230px; padding:4px 6px;">1. Mata Pelajaran</td>
+            <td style="width:15px; padding:4px 0;">:</td>
+            <td style="padding:4px 6px;"><strong>${escapeHtml(ex.SubjectName)}</strong></td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">2. Nama Ujian</td>
+            <td style="padding:4px 0;">:</td>
+            <td style="padding:4px 6px;">${escapeHtml(ex.ExamTitle)}</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">3. Ruang Pelaksanaan</td>
+            <td style="padding:4px 0;">:</td>
+            <td style="padding:4px 6px;">${escapeHtml(room)}</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">4. Jumlah Peserta Seharusnya</td>
+            <td style="padding:4px 0;">:</td>
+            <td style="padding:4px 6px;"><strong>${escapeHtml(expCnt)}</strong> orang</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">5. Jumlah Peserta Hadir</td>
+            <td style="padding:4px 0;">:</td>
+            <td style="padding:4px 6px;"><strong>${escapeHtml(preCnt)}</strong> orang</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">6. Jumlah Peserta Tidak Hadir</td>
+            <td style="padding:4px 0;">:</td>
+            <td style="padding:4px 6px;"><strong>${escapeHtml(absCnt)}</strong> orang</td>
+          </tr>
+        </table>
+
+        <!-- DAFTAR PESERTA TIDAK HADIR -->
+        <div style="font-size:13px; margin-bottom:12px;">
+          <div style="font-weight:bold; margin-bottom:4px;">Daftar Peserta Tidak Hadir:</div>
+          <div style="border:1px solid #000; padding:8px 10px; min-height:46px; white-space:pre-line; font-size:12.5px;">${escapeHtml(absentText)}</div>
+        </div>
+
+        <!-- CATATAN KEJADIAN -->
+        <div style="font-size:13px; margin-bottom:16px;">
+          <div style="font-weight:bold; margin-bottom:4px;">Catatan Kejadian Selama Ujian Berlangsung:</div>
+          <div style="border:1px solid #000; padding:8px 10px; min-height:54px; white-space:pre-line; font-size:12.5px;">${escapeHtml(incidentText)}</div>
+        </div>
+
+        <p style="font-size:13px; margin-bottom:22px;">
+          Demikian Berita Acara ini dibuat dengan sesungguhnya untuk dapat dipergunakan sebagaimana mestinya.
+        </p>
+
+        <!-- TANDA TANGAN 3 PIHAK -->
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; page-break-inside:avoid; margin-top:14px;">
+          <div style="text-align:center; width:31%;">
+            <div>Proktor / Teknisi,</div>
+            <div style="height:62px;"></div>
+            <div><strong>${escapeHtml(tech)}</strong></div>
+            <div>NIP. ${escapeHtml(techNip)}</div>
+          </div>
+          <div style="text-align:center; width:31%;">
+            <div>Pengawas Ruang,</div>
+            <div style="height:62px;"></div>
+            <div><strong>${escapeHtml(proctor)}</strong></div>
+            <div>NIP. ${escapeHtml(proctorNip)}</div>
+          </div>
+          <div style="text-align:center; width:33%;">
+            <div>Mengetahui,<br>Kepala Sekolah,</div>
+            <div style="height:46px;"></div>
+            <div><strong>${escapeHtml(s.PRINCIPAL_NAME || '-')}</strong></div>
+            <div>NIP. ${escapeHtml(s.PRINCIPAL_NIP || '-')}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  window.saveBeritaAcaraToServer = async function () {
+    if (!_baState.exam) return;
+    const payload = {
+      ExamID: _baState.exam.ExamID,
+      RoomName: document.getElementById('baInputRoom').value.trim(),
+      ProctorName: document.getElementById('baInputProctor').value.trim(),
+      ProctorNIP: document.getElementById('baInputProctorNip').value.trim(),
+      TechnicianName: document.getElementById('baInputTech').value.trim(),
+      TechnicianNIP: document.getElementById('baInputTechNip').value.trim(),
+      ExpectedCount: parseInt(document.getElementById('baInputExpected').value, 10) || 0,
+      PresentCount: parseInt(document.getElementById('baInputPresent').value, 10) || 0,
+      AbsentCount: parseInt(document.getElementById('baInputAbsent').value, 10) || 0,
+      AbsentStudents: _baState.absentList || [],
+      IncidentNotes: document.getElementById('baInputIncident').value.trim()
+    };
+
+    showLoading('Menyimpan Berita Acara ke database...');
+    try {
+      const sb = getSupabaseClient();
+      const { data, error } = await sb.rpc('cbt_berita_acara_api', {
+        p_action: 'saveBeritaAcara',
+        p_args: [STATE.token, payload]
+      });
+      hideLoading();
+
+      if (error) throw new Error(error.message);
+      if (data && data.success) {
+        showToast(data.message, 'success');
+      } else {
+        showToast((data && data.message) || 'Gagal menyimpan Berita Acara.', 'error');
+      }
+    } catch (err) {
+      hideLoading();
+      showToast(err.message || 'Gagal menyimpan Berita Acara.', 'error');
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initBeritaAcaraUI);
+  } else {
+    initBeritaAcaraUI();
+  }
+})();
+</script>
 </body>
 </html>
