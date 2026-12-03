@@ -5707,5 +5707,302 @@
   }
 })();
 </script>
+<!-- =====================================================================
+     FITUR TAMBAHAN: KAMERA PENGAWAS UJIAN (PROCTORING) — NON-DESTRUCTIVE
+     ===================================================================== -->
+<style>
+  /* Widget Kamera Pojok Kiri Atas */
+  #cbtProctorCameraWidget {
+    position: fixed;
+    top: 74px;
+    left: 16px;
+    z-index: 9500;
+    background: #0f172a;
+    border: 2px solid #3b82f6;
+    border-radius: 12px;
+    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    overflow: hidden;
+    width: 210px;
+    transition: all 0.25s ease;
+    color: #fff;
+  }
+  #cbtProctorCameraWidget.minimized {
+    width: auto;
+    border-radius: 999px;
+  }
+  .proctor-cam-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #1e3a8a;
+    font-size: 11px;
+    font-weight: 700;
+    user-select: none;
+  }
+  .proctor-cam-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    display: inline-block;
+    animation: pulseCam 1.4s infinite;
+  }
+  @keyframes pulseCam {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.85); }
+  }
+  .proctor-cam-toggle-btn {
+    background: rgba(255, 255, 255, 0.18);
+    border: none;
+    color: #fff;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .proctor-cam-toggle-btn:hover {
+    background: rgba(255, 255, 255, 0.3);
+  }
+  #cbtProctorVideoWrap {
+    position: relative;
+    width: 100%;
+    height: 150px;
+    background: #000;
+  }
+  #cbtProctorCameraWidget.minimized #cbtProctorVideoWrap {
+    display: none;
+  }
+  #cbtProctorVideo {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1); /* Efek cermin natural */
+    display: block;
+  }
+  .proctor-cam-badge {
+    position: absolute;
+    bottom: 6px;
+    left: 6px;
+    background: rgba(15, 23, 42, 0.75);
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    color: #e2e8f0;
+  }
+
+  /* Pop-Up Modal Izin Kamera */
+  #cbtCameraPermissionModal {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.78);
+    backdrop-filter: blur(4px);
+    z-index: 99990;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .cam-modal-card {
+    background: #fff;
+    max-width: 440px;
+    width: 100%;
+    border-radius: 16px;
+    padding: 26px;
+    text-align: center;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.25);
+    color: #0f172a;
+  }
+</style>
+
+<!-- WIDGET KAMERA MELAYANG POJOK KIRI ATAS -->
+<div id="cbtProctorCameraWidget" class="hidden">
+  <div class="proctor-cam-header">
+    <div style="display:flex; align-items:center; gap:6px;">
+      <span class="proctor-cam-dot" id="proctorCamStatusDot"></span>
+      <span id="proctorCamHeaderTitle">Kamera Aktif</span>
+    </div>
+    <button type="button" class="proctor-cam-toggle-btn" id="btnToggleProctorCam" onclick="toggleProctorCameraVisibility()" title="Sembunyikan / Tampilkan Kamera">
+      <i class="fa-solid fa-eye-slash"></i> Sembunyikan
+    </button>
+  </div>
+  <div id="cbtProctorVideoWrap">
+    <video id="cbtProctorVideo" autoplay playsinline muted></video>
+    <div class="proctor-cam-badge"><i class="fa-solid fa-shield-halved"></i> Pengawasan CBT</div>
+  </div>
+</div>
+
+<!-- POP-UP IZIN KAMERA (MUNCUL OTOMATIS SAAT UJIAN DIMULAI / JIKA DIBLOKIR BROWSER) -->
+<div id="cbtCameraPermissionModal" class="hidden">
+  <div class="cam-modal-card">
+    <div style="width:64px; height:64px; border-radius:50%; background:#dbeafe; color:#1d4ed8; display:flex; align-items:center; justify-content:center; font-size:28px; margin:0 auto 14px;">
+      <i class="fa-solid fa-video"></i>
+    </div>
+    <h3 style="font-size:18px; font-weight:800; margin-bottom:8px;">Aktivasi Kamera Pengawas Ujian</h3>
+    <p id="cbtCamModalDesc" style="font-size:13.5px; color:#475569; line-height:1.6; margin-bottom:18px;">
+      Sistem ujian mewajibkan kamera aktif selama pengerjaan berlangsung untuk mencegah kecurangan. Klik tombol di bawah lalu pilih <strong>Izinkan (Allow)</strong> pada pop-up browser.
+    </p>
+    <div id="cbtCamBlockedGuide" class="hidden" style="background:#fee2e2; border:1px solid #fecaca; color:#991b1b; padding:12px; border-radius:10px; font-size:12px; text-align:left; margin-bottom:16px;">
+      <strong><i class="fa-solid fa-circle-exclamation"></i> Kamera Terblokir oleh Browser:</strong>
+      <ol style="padding-left:18px; margin-top:6px; line-height:1.5;">
+        <li>Klik ikon <strong>Gembok / Pengaturan Situs</strong> di sebelah kiri alamat URL browser (atas).</li>
+        <li>Ubah izin <strong>Kamera (Camera)</strong> menjadi <strong>Izinkan (Allow)</strong>.</li>
+        <li>Klik tombol <strong>Coba Aktifkan Kamera Lagi</strong> di bawah ini.</li>
+      </ol>
+    </div>
+    <button type="button" class="btn btn-primary btn-block" style="padding:12px; font-size:14.5px;" onclick="requestProctorCameraStream()">
+      <i class="fa-solid fa-camera"></i> Izinkan & Aktifkan Kamera Sekarang
+    </button>
+  </div>
+</div>
+
+<script>
+  (function () {
+    let _proctorStream = null;
+    let _proctorMonitorTimer = null;
+    let _isProctorMinimized = false;
+
+    // 1. Fungsi meminta & menyalakan kamera
+    window.requestProctorCameraStream = async function () {
+      const modal = document.getElementById('cbtCameraPermissionModal');
+      const blockedGuide = document.getElementById('cbtCamBlockedGuide');
+      const widget = document.getElementById('cbtProctorCameraWidget');
+      const videoEl = document.getElementById('cbtProctorVideo');
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('Browser atau koneksi (non-HTTPS) tidak mendukung akses kamera.', 'warning');
+        modal.classList.add('hidden');
+        return;
+      }
+
+      try {
+        // Hentikan stream lama jika ada
+        if (_proctorStream) {
+          _proctorStream.getTracks().forEach(t => t.stop());
+        }
+
+        _proctorStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+          audio: false
+        });
+
+        videoEl.srcObject = _proctorStream;
+        await videoEl.play();
+
+        // Sembunyikan pop-up izin & tampilkan widget pojok kiri atas
+        modal.classList.add('hidden');
+        blockedGuide.classList.add('hidden');
+        widget.classList.remove('hidden');
+
+        // Pantau jika siswa mematikan/mencabut izin kamera saat ujian berlangsung
+        const videoTrack = _proctorStream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = function () {
+            handleCameraInterrupted();
+          };
+        }
+
+        if (_proctorMonitorTimer) clearInterval(_proctorMonitorTimer);
+        _proctorMonitorTimer = setInterval(() => {
+          const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+          if (!runnerVisible || STATE.examRunner.isPreview) return;
+
+          const tracks = _proctorStream ? _proctorStream.getVideoTracks() : [];
+          if (!tracks.length || tracks[0].readyState !== 'live' || !tracks[0].enabled) {
+            handleCameraInterrupted();
+          }
+        }, 3000);
+
+        showToast('Kamera pengawas aktif di pojok kiri atas.', 'success');
+      } catch (err) {
+        // Jika browser memblokir otomatis, tampilkan pop-up panduan buka blokir
+        modal.classList.remove('hidden');
+        blockedGuide.classList.remove('hidden');
+        showToast('Akses kamera ditolak/diblokir browser. Harap izinkan kamera untuk melanjutkan.', 'error');
+      }
+    };
+
+    // 2. Tangani jika kamera dimatikan di tengah ujian
+    function handleCameraInterrupted() {
+      const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+      if (!runnerVisible || STATE.examRunner.isPreview) return;
+
+      document.getElementById('cbtCameraPermissionModal').classList.remove('hidden');
+      document.getElementById('cbtCamBlockedGuide').classList.remove('hidden');
+
+      if (typeof handleExamCheatEvent === 'function') {
+        handleExamCheatEvent('KAMERA_DIMATIKAN_ATAU_DIBLOKIR');
+      }
+    }
+
+    // 3. Tombol Sembunyikan / Tampilkan kamera di pojok kiri atas
+    window.toggleProctorCameraVisibility = function () {
+      const widget = document.getElementById('cbtProctorCameraWidget');
+      const btn = document.getElementById('btnToggleProctorCam');
+      const title = document.getElementById('proctorCamHeaderTitle');
+
+      _isProctorMinimized = !_isProctorMinimized;
+      widget.classList.toggle('minimized', _isProctorMinimized);
+
+      if (_isProctorMinimized) {
+        title.textContent = 'Kamera';
+        btn.innerHTML = '<i class="fa-solid fa-eye"></i> Tampilkan';
+      } else {
+        title.textContent = 'Kamera Aktif';
+        btn.innerHTML = '<i class="fa-solid fa-eye-slash"></i> Sembunyikan';
+      }
+    };
+
+    // 4. Matikan kamera saat ujian selesai atau logout
+    window.stopProctorCameraStream = function () {
+      if (_proctorMonitorTimer) {
+        clearInterval(_proctorMonitorTimer);
+        _proctorMonitorTimer = null;
+      }
+      if (_proctorStream) {
+        _proctorStream.getTracks().forEach(t => t.stop());
+        _proctorStream = null;
+      }
+      document.getElementById('cbtProctorCameraWidget').classList.add('hidden');
+      document.getElementById('cbtCameraPermissionModal').classList.add('hidden');
+    };
+
+    // 5. Hook ke fungsi launchExamSession tanpa mengubah kode asli
+    const _origLaunchExamSession = window.launchExamSession;
+    if (typeof _origLaunchExamSession === 'function') {
+      window.launchExamSession = async function (examId, examToken) {
+        await _origLaunchExamSession.apply(this, arguments);
+        const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+        if (runnerVisible && !STATE.examRunner.isPreview) {
+          // Langsung memicu pop-up izin kamera otomatis
+          await window.requestProctorCameraStream();
+        }
+      };
+    }
+
+    // 6. Hook ke fungsi executeSubmitStudentExam & handleLogout untuk mematikan kamera
+    const _origSubmitExam = window.executeSubmitStudentExam;
+    if (typeof _origSubmitExam === 'function') {
+      window.executeSubmitStudentExam = async function () {
+        const res = await _origSubmitExam.apply(this, arguments);
+        const runnerHidden = document.getElementById('examRunnerView').classList.contains('hidden');
+        if (runnerHidden) {
+          window.stopProctorCameraStream();
+        }
+        return res;
+      };
+    }
+
+    const _origLogout = window.handleLogout;
+    if (typeof _origLogout === 'function') {
+      window.handleLogout = async function () {
+        window.stopProctorCameraStream();
+        return await _origLogout.apply(this, arguments);
+      };
+    }
+  })();
+</script>
 </body>
 </html>
