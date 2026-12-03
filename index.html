@@ -6004,5 +6004,147 @@
     }
   })();
 </script>
+<!-- =====================================================================
+     FITUR TAMBAHAN: HAPUS RIWAYAT PELANGGARAN DI MENU MONITORING (NON-DESTRUCTIVE)
+     ===================================================================== -->
+<script>
+  (function () {
+    // 1. Panggil RPC Supabase cbt_clear_cheat_logs untuk menghapus riwayat pelanggaran
+    window.handleClearCheatLogs = async function (participantId = '', examId = '', labelName = '') {
+      let confirmMsg = '';
+      if (participantId) {
+        confirmMsg = `Hapus seluruh riwayat pelanggaran pindah tab/kamera milik "${labelName}"?\n\nCatatan: Angka pelanggaran peserta ini akan kembali menjadi 0 (Aman).`;
+      } else if (examId) {
+        confirmMsg = `Hapus SEMUA riwayat pelanggaran pada jadwal ujian yang sedang difilter ini?`;
+      } else {
+        confirmMsg = `Hapus SEMUA riwayat pelanggaran dari seluruh ujian yang tercatat di sistem?`;
+      }
+
+      if (!confirm(confirmMsg)) return;
+
+      showLoading('Menghapus riwayat pelanggaran...');
+      try {
+        const sb = getSupabaseClient();
+        const { data, error } = await sb.rpc('cbt_clear_cheat_logs', {
+          p_token: STATE.token,
+          p_participant_id: participantId || '',
+          p_exam_id: examId || ''
+        });
+        hideLoading();
+
+        if (error) throw new Error(error.message);
+        if (data && data.success) {
+          showToast(data.message, 'success');
+          closeUniversalModal();
+          if (typeof loadMonitoringData === 'function') {
+            await loadMonitoringData();
+          }
+        } else {
+          showToast((data && data.message) ? data.message : 'Gagal menghapus riwayat pelanggaran.', 'error');
+        }
+      } catch (err) {
+        hideLoading();
+        showToast(err.message || 'Terjadi kesalahan saat menghapus riwayat pelanggaran.', 'error');
+      }
+    };
+
+    // 2. Sisipkan tombol "Hapus Semua Pelanggaran" di header tabMonitoring secara otomatis
+    function injectBulkClearCheatButton() {
+      const tabMon = document.getElementById('tabMonitoring');
+      if (!tabMon || document.getElementById('btnBulkClearCheatLogs')) return;
+
+      const headerBtnArea = tabMon.querySelector('.page-header');
+      if (!headerBtnArea) return;
+
+      // Cari tombol "Muat Ulang Monitoring" lalu bungkus bersama tombol hapus massal
+      const reloadBtn = headerBtnArea.querySelector('button[onclick*="loadMonitoringData"]');
+      if (reloadBtn) {
+        const wrapper = document.createElement('div');
+        wrapper.style.display = 'flex';
+        wrapper.style.flexWrap = 'wrap';
+        wrapper.style.gap = '10px';
+
+        const bulkDelBtn = document.createElement('button');
+        bulkDelBtn.id = 'btnBulkClearCheatLogs';
+        bulkDelBtn.type = 'button';
+        bulkDelBtn.className = 'btn btn-danger';
+        bulkDelBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Hapus Semua Pelanggaran';
+        bulkDelBtn.onclick = function () {
+          const selectedExamId = document.getElementById('monitoringExamSelect')
+            ? document.getElementById('monitoringExamSelect').value
+            : '';
+          window.handleClearCheatLogs('', selectedExamId, '');
+        };
+
+        reloadBtn.parentNode.insertBefore(wrapper, reloadBtn);
+        wrapper.appendChild(bulkDelBtn);
+        wrapper.appendChild(reloadBtn);
+      }
+    }
+
+    // 3. Hook fungsi loadMonitoringData agar setiap baris peserta yang melanggar punya tombol Hapus Pelanggaran
+    const _origLoadMonitoringData = window.loadMonitoringData;
+    if (typeof _origLoadMonitoringData === 'function') {
+      window.loadMonitoringData = async function () {
+        injectBulkClearCheatButton();
+        const res = await _origLoadMonitoringData.apply(this, arguments);
+
+        const tbody = document.getElementById('monitoringTableBody');
+        const cache = window._monitoringCache || [];
+        if (!tbody || !cache.length) return res;
+
+        const rows = tbody.querySelectorAll('tr');
+        rows.forEach((tr, idx) => {
+          const item = cache[idx];
+          if (!item || !item.CheatCount || item.CheatCount <= 0) return;
+
+          const actionCell = tr.lastElementChild;
+          if (!actionCell || actionCell.querySelector('.btn-clear-participant-cheat')) return;
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger btn-sm btn-clear-participant-cheat';
+          delBtn.style.marginLeft = '6px';
+          delBtn.title = 'Hapus Riwayat Pelanggaran Peserta Ini';
+          delBtn.innerHTML = '<i class="fa-solid fa-eraser"></i> Hapus Pelanggaran';
+          delBtn.onclick = function () {
+            window.handleClearCheatLogs(item.ParticipantID, '', item.StudentName);
+          };
+
+          actionCell.appendChild(delBtn);
+        });
+
+        return res;
+      };
+    }
+
+    // 4. Hook modal detail pelanggaran (openCheatLogDetailModal) agar ada tombol hapus langsung di dalam modal
+    const _origOpenCheatModal = window.openCheatLogDetailModal;
+    if (typeof _origOpenCheatModal === 'function') {
+      window.openCheatLogDetailModal = function (idx) {
+        _origOpenCheatModal.apply(this, arguments);
+        const item = (window._monitoringCache || [])[idx];
+        const footer = document.getElementById('universalModalFooter');
+        if (!item || !footer) return;
+
+        const delModalBtn = document.createElement('button');
+        delModalBtn.type = 'button';
+        delModalBtn.className = 'btn btn-danger';
+        delModalBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Hapus Riwayat Pelanggaran Ini';
+        delModalBtn.onclick = function () {
+          window.handleClearCheatLogs(item.ParticipantID, '', item.StudentName);
+        };
+        footer.insertBefore(delModalBtn, footer.firstChild);
+      };
+    }
+
+    // Jalankan injeksi tombol header saat DOM siap
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', injectBulkClearCheatButton);
+    } else {
+      injectBulkClearCheatButton();
+    }
+  })();
+</script>
 </body>
 </html>
