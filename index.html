@@ -6146,5 +6146,100 @@
     }
   })();
 </script>
+<!-- =====================================================================
+     FITUR TAMBAHAN: TOMBOL RESET RIWAYAT UJIAN (FILTER) DI HALAMAN MONITORING
+     ===================================================================== -->
+<script>
+  (function () {
+    // 1. Fungsi eksekusi reset riwayat ujian sesuai filter dropdown monitoringExamSelect
+    window.handleResetFilteredExamHistory = async function () {
+      const selectEl = document.getElementById('monitoringExamSelect');
+      const selectedExamId = selectEl ? selectEl.value : '';
+      const selectedExamLabel = (selectEl && selectEl.selectedIndex > 0)
+        ? selectEl.options[selectEl.selectedIndex].text
+        : 'SEMUA UJIAN';
+
+      const confirmText = selectedExamId
+        ? `PERINGATAN: Anda akan mereset seluruh riwayat pengerjaan siswa pada ujian:\n"${selectedExamLabel}"\n\nSemua data peserta di tabel monitoring, jawaban, nilai, dan log kecurangan pada ujian tersebut akan DIKOSONGKAN sehingga siswa dapat mengerjakan ulang dari awal.\n\nLanjutkan reset?`
+        : `PERINGATAN KERAS: Anda memilih "-- Semua Ujian --".\n\nSeluruh riwayat pengerjaan siswa di SEMUA UJIAN akan DIKOSONGKAN!\n\nLanjutkan reset semua riwayat ujian?`;
+
+      if (!confirm(confirmText)) return;
+
+      showLoading('Mereset riwayat ujian & mengosongkan monitoring...');
+      try {
+        const sb = getSupabaseClient();
+        const { data, error } = await sb.rpc('cbt_reset_exam_monitoring', {
+          p_token: STATE.token,
+          p_exam_id: selectedExamId || ''
+        });
+        hideLoading();
+
+        if (error) throw new Error(error.message);
+
+        if (data && data.success) {
+          // Kosongkan langsung cache & tampilan monitoringTableBody
+          window._monitoringCache = [];
+          const tbody = document.getElementById('monitoringTableBody');
+          if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;">Data monitoring telah dikosongkan.</td></tr>';
+          }
+
+          showToast(data.message, 'success');
+
+          // Segarkan statistik dashboard guru di latar belakang
+          if (typeof refreshTeacherData === 'function') {
+            refreshTeacherData();
+          }
+        } else {
+          showToast((data && data.message) ? data.message : 'Gagal mereset riwayat ujian.', 'error');
+        }
+      } catch (err) {
+        hideLoading();
+        showToast(err.message || 'Terjadi kesalahan saat mereset riwayat ujian.', 'error');
+      }
+    };
+
+    // 2. Sisipkan tombol "Reset Riwayat Ujian (Filter)" di bagian atas halaman Monitoring
+    function injectResetMonitoringHeaderButton() {
+      const tabMon = document.getElementById('tabMonitoring');
+      if (!tabMon || document.getElementById('btnResetFilteredExamHistory')) return;
+
+      const headerArea = tabMon.querySelector('.page-header');
+      if (!headerArea) return;
+
+      const resetBtn = document.createElement('button');
+      resetBtn.id = 'btnResetFilteredExamHistory';
+      resetBtn.type = 'button';
+      resetBtn.className = 'btn btn-warning';
+      resetBtn.innerHTML = '<i class="fa-solid fa-rotate-left"></i> Reset Riwayat Ujian (Filter)';
+      resetBtn.onclick = window.handleResetFilteredExamHistory;
+
+      // Masukkan ke container tombol yang sudah ada atau langsung ke sisi kanan page-header
+      const existingWrapper = headerArea.querySelector('div[style*="display:flex"]');
+      if (existingWrapper) {
+        existingWrapper.insertBefore(resetBtn, existingWrapper.firstChild);
+      } else {
+        const reloadBtn = headerArea.querySelector('button[onclick*="loadMonitoringData"]');
+        if (reloadBtn) {
+          const wrapper = document.createElement('div');
+          wrapper.style.display = 'flex';
+          wrapper.style.flexWrap = 'wrap';
+          wrapper.style.gap = '10px';
+          reloadBtn.parentNode.insertBefore(wrapper, reloadBtn);
+          wrapper.appendChild(resetBtn);
+          wrapper.appendChild(reloadBtn);
+        } else {
+          headerArea.appendChild(resetBtn);
+        }
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', injectResetMonitoringHeaderButton);
+    } else {
+      injectResetMonitoringHeaderButton();
+    }
+  })();
+</script>
 </body>
 </html>
