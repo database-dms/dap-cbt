@@ -6241,5 +6241,247 @@
     }
   })();
 </script>
+<!-- =====================================================================
+     FITUR TAMBAHAN: KUNCI / BUKA KUNCI PESERTA OLEH PENGAWAS (NON-DESTRUCTIVE)
+     ===================================================================== -->
+<style>
+  #cbtParticipantLockOverlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(6px);
+    z-index: 99995;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .cbt-lock-card {
+    background: #ffffff;
+    color: #0f172a;
+    max-width: 460px;
+    width: 100%;
+    border-radius: 16px;
+    padding: 28px 24px;
+    text-align: center;
+    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+    border-top: 6px solid #dc2626;
+  }
+</style>
+
+<div id="cbtParticipantLockOverlay" class="hidden" aria-live="assertive">
+  <div class="cbt-lock-card">
+    <div style="width:68px; height:68px; border-radius:50%; background:#fee2e2; color:#dc2626; display:flex; align-items:center; justify-content:center; font-size:30px; margin:0 auto 14px;">
+      <i class="fa-solid fa-lock"></i>
+    </div>
+    <h3 style="font-size:19px; font-weight:800; color:#991b1b; margin-bottom:8px;">
+      Akses Ujian Anda Sedang Dikunci
+    </h3>
+    <p style="font-size:13.5px; color:#475569; line-height:1.6; margin-bottom:18px;">
+      Pengawas telah <strong>mengunci</strong> sesi pengerjaan ujian Anda. Anda tidak dapat melanjutkan mengerjakan soal selama status masih terkunci. Silakan hubungi pengawas untuk membuka kembali kunci peserta Anda.
+    </p>
+    <button type="button" class="btn btn-primary btn-block" style="padding:11px;" onclick="window.cbtCheckLockNow(true)">
+      <i class="fa-solid fa-rotate"></i> Periksa Status Kunci Sekarang
+    </button>
+  </div>
+</div>
+
+<script>
+  (function () {
+    let _isParticipantLocked = false;
+    let _lockPollTimer = null;
+
+    function setLockOverlayVisible(locked) {
+      _isParticipantLocked = Boolean(locked);
+      const overlay = document.getElementById('cbtParticipantLockOverlay');
+      if (!overlay) return;
+
+      const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+      if (_isParticipantLocked && runnerVisible && !STATE.examRunner.isPreview) {
+        overlay.classList.remove('hidden');
+      } else {
+        overlay.classList.add('hidden');
+      }
+    }
+
+    async function queryLockStatus(participantId = '', examId = '') {
+      if (!STATE.token || !STATE.session || STATE.session.Role !== 'SISWA') {
+        return false;
+      }
+      const sb = getSupabaseClient();
+      const { data, error } = await sb.rpc('cbt_check_participant_lock', {
+        p_token: STATE.token,
+        p_participant_id: participantId || '',
+        p_exam_id: examId || ''
+      });
+      if (error) throw new Error(error.message);
+      return Boolean(data && data.success && data.isLocked);
+    }
+
+    window.cbtCheckLockNow = async function (notifyIfUnlocked = false) {
+      try {
+        const pid = (STATE.examRunner && !STATE.examRunner.isPreview) ? (STATE.examRunner.participantId || '') : '';
+        const eid = (STATE.examRunner && STATE.examRunner.exam) ? (STATE.examRunner.exam.ExamID || '') : '';
+        const wasLocked = _isParticipantLocked;
+        const locked = await queryLockStatus(pid, eid);
+        setLockOverlayVisible(locked);
+
+        if (wasLocked && !locked && notifyIfUnlocked && typeof showToast === 'function') {
+          showToast('Kunci peserta telah dibuka oleh pengawas. Anda dapat melanjutkan ujian.', 'success');
+        }
+      } catch (e) {
+        // Abaikan error jaringan sesaat saat polling
+      }
+    };
+
+    function startLockPolling() {
+      stopLockPolling();
+      _lockPollTimer = setInterval(() => {
+        const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+        if (!runnerVisible || STATE.examRunner.isPreview) return;
+        window.cbtCheckLockNow(true);
+      }, 4000);
+    }
+
+    function stopLockPolling() {
+      if (_lockPollTimer) {
+        clearInterval(_lockPollTimer);
+        _lockPollTimer = null;
+      }
+      setLockOverlayVisible(false);
+    }
+
+    // Pengawas mengunci atau membuka kunci peserta dari tabel Monitoring
+    window.handleToggleParticipantLock = async function (participantId, studentName, targetLocked) {
+      if (!participantId) return;
+      const actionLabel = targetLocked ? 'MENGUNCI' : 'MEMBUKA KUNCI';
+      if (!confirm(`${actionLabel} peserta "${studentName}"?`)) return;
+
+      showLoading(targetLocked ? 'Mengunci peserta ujian...' : 'Membuka kunci peserta ujian...');
+      try {
+        const sb = getSupabaseClient();
+        const { data, error } = await sb.rpc('cbt_set_participant_lock', {
+          p_token: STATE.token,
+          p_participant_id: participantId,
+          p_locked: Boolean(targetLocked)
+        });
+        hideLoading();
+
+        if (error) throw new Error(error.message);
+        if (data && data.success) {
+          showToast(data.message, 'success');
+          if (typeof loadMonitoringData === 'function') {
+            await loadMonitoringData();
+          }
+        } else {
+          showToast((data && data.message) ? data.message : 'Gagal mengubah status kunci peserta.', 'error');
+        }
+      } catch (err) {
+        hideLoading();
+        showToast(err.message || 'Terjadi kesalahan saat mengubah kunci peserta.', 'error');
+      }
+    };
+
+    // Tambahkan tombol Kunci / Buka Kunci pada tabel Monitoring tanpa mengubah loadMonitoringData asli
+    const _origLoadMonitoring = window.loadMonitoringData;
+    if (typeof _origLoadMonitoring === 'function') {
+      window.loadMonitoringData = async function () {
+        const res = await _origLoadMonitoring.apply(this, arguments);
+        const tbody = document.getElementById('monitoringTableBody');
+        const cache = window._monitoringCache || [];
+        if (!tbody || !cache.length) return res;
+
+        const rows = tbody.querySelectorAll('tr');
+        rows.forEach((tr, idx) => {
+          const item = cache[idx];
+          if (!item || item.Status === 'SUBMITTED') return;
+
+          const isLocked = String(item.IsLocked || '').toUpperCase() === 'TRUE' || item.IsLocked === true;
+          const statusCell = tr.children[3];
+          if (statusCell && isLocked && !statusCell.querySelector('.cbt-locked-badge')) {
+            const badge = document.createElement('span');
+            badge.className = 'badge badge-red cbt-locked-badge';
+            badge.style.marginLeft = '6px';
+            badge.innerHTML = '<i class="fa-solid fa-lock"></i> Terkunci';
+            statusCell.appendChild(badge);
+          }
+
+          const actionCell = tr.lastElementChild;
+          if (!actionCell || actionCell.querySelector('.btn-toggle-participant-lock')) return;
+
+          const lockBtn = document.createElement('button');
+          lockBtn.type = 'button';
+          lockBtn.className = `btn ${isLocked ? 'btn-success' : 'btn-danger'} btn-sm btn-toggle-participant-lock`;
+          lockBtn.style.marginLeft = '6px';
+          lockBtn.title = isLocked ? 'Buka Kunci Peserta' : 'Kunci Peserta';
+          lockBtn.innerHTML = isLocked
+            ? '<i class="fa-solid fa-lock-open"></i> Buka Kunci'
+            : '<i class="fa-solid fa-lock"></i> Kunci';
+          lockBtn.onclick = function () {
+            window.handleToggleParticipantLock(item.ParticipantID, item.StudentName, !isLocked);
+          };
+
+          actionCell.appendChild(lockBtn);
+        });
+
+        return res;
+      };
+    }
+
+    // Cegah peserta mulai/lanjutkan ujian jika sedang dikunci
+    const _origLaunchExam = window.launchExamSession;
+    if (typeof _origLaunchExam === 'function') {
+      window.launchExamSession = async function (examId, examToken) {
+        try {
+          const preLocked = await queryLockStatus('', examId);
+          if (preLocked) {
+            showToast('Sesi ujian Anda sedang DIKUNCI oleh pengawas. Hubungi pengawas untuk membuka kunci.', 'error');
+            return;
+          }
+        } catch (e) {}
+
+        await _origLaunchExam.apply(this, arguments);
+
+        const runnerVisible = !document.getElementById('examRunnerView').classList.contains('hidden');
+        if (runnerVisible && !STATE.examRunner.isPreview) {
+          await window.cbtCheckLockNow(false);
+          startLockPolling();
+        }
+      };
+    }
+
+    // Blokir penyimpanan jawaban jika peserta sedang dikunci
+    const _origAutoSave = window.triggerAutoSaveAnswer;
+    if (typeof _origAutoSave === 'function') {
+      window.triggerAutoSaveAnswer = async function () {
+        if (!STATE.examRunner.isPreview && _isParticipantLocked) {
+          showToast('Peserta sedang dikunci. Jawaban tidak dapat disimpan sebelum kunci dibuka pengawas.', 'warning');
+          return;
+        }
+        return await _origAutoSave.apply(this, arguments);
+      };
+    }
+
+    // Bersihkan polling saat ujian disubmit atau keluar sesi
+    const _origSubmit = window.executeSubmitStudentExam;
+    if (typeof _origSubmit === 'function') {
+      window.executeSubmitStudentExam = async function () {
+        const res = await _origSubmit.apply(this, arguments);
+        if (document.getElementById('examRunnerView').classList.contains('hidden')) {
+          stopLockPolling();
+        }
+        return res;
+      };
+    }
+
+    const _origLogout = window.handleLogout;
+    if (typeof _origLogout === 'function') {
+      window.handleLogout = async function () {
+        stopLockPolling();
+        return await _origLogout.apply(this, arguments);
+      };
+    }
+  })();
+</script>
 </body>
 </html>
